@@ -1,80 +1,168 @@
-# Notion to Google Calendar Assignment Sync
-An automated coursework management system that synchronizes assignments from a Notion database with Google Calendar using REST APIs and GitHub Actions.
+# Notion Calendar Sync
 
-This project automatically creates Google Calendar events from assignments stored in a Notion coursework database. Each assignment is matched with its corresponding course and meeting schedule, including day-specific class times. When an assignment is marked complete in Notion, its corresponding Google Calendar event is automatically deleted.
+**A small automation that keeps coursework deadlines visible where I plan my day.**
 
-## Development
+I use Notion to manage assignments and Google Calendar to see what is coming up. This project connects the two: it reads deadlines from a Notion database and creates or updates matching Google Calendar events. When I mark an assignment as **Done**, its calendar event is removed during the next sync.
 
-This project is continuously developed and refined as new features, edge cases, and improvements are identified.
+The script runs locally or on a schedule through GitHub Actions, so my calendar can stay current without leaving my laptop running.
 
-[View the development log](DEVELOPMENT.md)
+## What it does
 
-## Features
-> __Notion API integration__
-> * Reads assignments, deadlines, course information, and completion status. 
->
-> __Google Calendar API integration__
-> * Creates and deletes calendar events automatically. 
->
-> __Day-aware scheduling__
-> * Determines the appropriate class time based on the assignment's deadline day.
->
-> __Duplicate prevention__
-> * Stores Google Calendar event IDs in Notion so existing events aren't recreated.
->
-> __Automatic completion syncing__
-> * Deletes the associated Google Calendar event when an assignment is marked Done.
-> 
-> __Cloud execution__
-> * Runs automatically using GitHub Actions.
->
-> __Secure credentials__
-> * API tokens and OAuth credentials are stored as GitHub Actions secrets rather than committed to the repository.>
+- **Creates events** for assignments that have a deadline and a linked course.
+- **Keeps existing events current** when an assignment's name, deadline, or course changes.
+- **Uses the course schedule** to choose a sensible event time when a deadline has no explicit time.
+- **Understands day-specific schedules**, such as MW 11:15 AM - 12:00 PM and TH 9:35 AM - 10:50 AM.
+- **Prioritizes explicit deadline times** entered in Notion over the normal class schedule.
+- **Avoids duplicates** by saving each Google Calendar event ID back to its Notion assignment.
+- **Cleans up completed work** by deleting the linked calendar event and clearing its saved ID.
+- **Runs automatically** every two hours through GitHub Actions, with a manual run option.
 
+For date-only deadlines, the event is scheduled at the course's start time on that weekday. If the course does not meet that day, the script uses a 10:00 AM fallback. Events default to 30 minutes unless an explicit start and end time are provided.
 
-## Setup
-Assignments are added to the notion Deadlines database with course listed as relation to respective page.
+## How the sync works
 
-<img width="1919" height="530" alt="image" src="https://github.com/user-attachments/assets/fc2cc274-2013-40f3-8320-cd96cd398dab" />
-
-Course pages list times at which courses gather, which informs times at which deadlines are listed in Google Calendar.
-
-<img width="1917" height="699" alt="image" src="https://github.com/user-attachments/assets/bdc9efb4-152a-40f8-8bd2-c7ce61cb1518" />
-
-Some courses meet at different times on different days of the week. The program can parse for which line and respective meeting time applies for the day of the deadline.
-
-<img width="962" height="450" alt="image" src="https://github.com/user-attachments/assets/2a59ef62-b2ea-4791-a05d-a5664b12471f" />
-
-## Execution
-
-The program runs on an adjustable timer, ___. Assignments with no assigned google event ID are read as new and added to the calendar; assignemnts with an assigned ID are read as already created. Assignemnts that have already been created but are now marked as complete are deleted from the calendar.
-
-<img width="1674" height="900" alt="image" src="https://github.com/user-attachments/assets/c8178139-591e-42cd-9644-1f92039b15b3" />
-
-And done! My deadlines are now in my precious google calendar :)
-
-## Program Structure
-```mermaid
+\`\`\`mermaid
 flowchart TD
-    A[GitHub Actions runs sync.py] --> B[Get assignments from Notion]
-    B --> C{Assignment marked Done?}
+    A[GitHub Actions or local run] --> B[Read assignments from Notion]
+    B --> C{Assignment status is Done?}
+    C -->|Yes| D[Delete linked Calendar event]
+    D --> E[Clear event ID in Notion]
+    C -->|No| F{Deadline and course available?}
+    F -->|No| G[Skip assignment]
+    F -->|Yes| H[Choose event time]
+    H --> I{Event ID already saved?}
+    I -->|Yes| J[Update existing event]
+    I -->|No| K[Create new event]
+    K --> L[Save new event ID in Notion]
+    E --> M[Continue to next assignment]
+    G --> M
+    J --> M
+    L --> M
+\`\`\`
 
-    C -->|Yes| D[Delete Google Calendar event]
-    D --> E[Clear Event ID in Notion]
+## Notion database setup
 
-    C -->|No| F{Already has a Google Event?}
+The integration expects a **Deadlines** database with these properties:
 
-    F -->|Yes| G[Skip assignment]
-    F -->|No| H[Get course and class schedule]
+| Property | Notion type | Purpose |
+| --- | --- | --- |
+| Name | Title | Assignment name |
+| Status | Status | An assignment with the status Done is removed from Calendar |
+| Deadline | Date | Due date, optionally with a start and end time |
+| Course | Relation | Links the assignment to a course page |
+| Google Event ID | Rich text | Stores the matching Calendar event ID |
 
-    H --> I[Find class time for deadline's day]
-    I --> J[Create Google Calendar event]
-    J --> K[Save Event ID in Notion]
+Each related course page needs:
 
-    E --> L{More assignments?}
-    G --> L
-    K --> L
+| Property | Notion type | Purpose |
+| --- | --- | --- |
+| Name | Title | Course name, added to the event title |
+| Time | Rich text | Meeting schedule used when a deadline has no explicit time |
 
-    L -->|Yes| C
-    L -->|No| M[Sync complete]
-```
+Course schedules can contain one or more lines. Put the weekday codes first, followed by the meeting time:
+
+\`\`\`text
+MW 11:15 AM - 12:00 PM
+TH 9:35 AM - 10:50 AM
+\`\`\`
+
+The parser recognizes single-letter weekday codes plus TH (Thursday) and SU (Sunday). Share both databases with the Notion integration and make sure the integration can read and update assignment pages.
+
+## Run it locally
+
+### 1. Install dependencies
+
+Python 3.10 or newer is recommended.
+
+\`\`\`bash
+git clone https://github.com/smcdermott-commits/NotionCalendarSync.git
+cd NotionCalendarSync
+
+python -m venv .venv
+# Windows:
+.venv\\Scripts\\activate
+# macOS / Linux:
+source .venv/bin/activate
+
+pip install -r requirements.txt
+\`\`\`
+
+### 2. Configure Notion
+
+Create a Notion integration, give it access to the Deadlines and Courses databases, and copy its internal integration token.
+
+Copy .env.example to .env and fill in the values:
+
+\`\`\`env
+NOTION_TOKEN=your_notion_integration_token
+DEADLINES_DATABASE_ID=your_deadlines_database_id
+GOOGLE_CALENDAR_ID=primary
+\`\`\`
+
+### 3. Configure Google Calendar access
+
+Create a Google OAuth desktop-app credential with the Calendar API enabled. Complete the OAuth flow once and save the resulting authorized-user token as token.json in the project root.
+
+The scheduled workflow uses the contents of this token file through the GOOGLE_TOKEN_JSON GitHub Actions secret. Keep both credentials.json and token.json private; they are excluded from version control.
+
+### 4. Run a sync
+
+\`\`\`bash
+python sync.py
+\`\`\`
+
+On Windows, you can also run run_sync.bat.
+
+## Run automatically with GitHub Actions
+
+The workflow in .github/workflows/notion-sync.yml runs every two hours and can also be started manually from the **Actions** tab.
+
+Add these repository Actions secrets:
+
+| Secret | Value |
+| --- | --- |
+| NOTION_TOKEN | Notion integration token |
+| DEADLINES_DATABASE_ID | ID of the Deadlines database |
+| GOOGLE_CALENDAR_ID | Calendar ID (often primary) |
+| GOOGLE_TOKEN_JSON | Full contents of the authorized-user token.json file |
+
+The workflow writes the token to the temporary runner only for the duration of the job. Never paste credentials into source files or commit them to the repository.
+
+## Project structure
+
+\`\`\`text
+.
+├── .github/
+│   └── workflows/
+│       └── notion-sync.yml   # Scheduled and manual automation
+├── images/                   # Screenshots of the Notion setup
+├── tests/
+│   └── test_sync.py          # Offline tests for scheduling logic
+├── .env.example              # Configuration template (no real secrets)
+├── DEVELOPMENT.md            # Notes on design decisions and iterations
+├── requirements.txt
+├── run_sync.bat              # Windows convenience launcher
+└── sync.py                   # Notion ↔ Google Calendar sync
+\`\`\`
+
+## Design notes
+
+I kept the project intentionally lightweight: one Python entry point, the official Notion and Google API clients, and GitHub Actions for scheduled execution. Scheduling rules are separated into small functions so they can be tested without connecting to either service.
+
+The sync is designed around the event ID stored on each Notion assignment. That ID is the link between the two systems and lets later runs update or delete the correct event instead of creating a new one each time.
+
+## Screenshots
+
+A look at the Notion databases and the resulting calendar view:
+
+![Notion deadlines database](images/Screenshot%202026-08-13%20130310-1.png)
+
+![Course schedule setup](images/Screenshot%202026-08-13%20134220-1.png)
+
+![Day-specific course schedule](images/Screenshot%202026-08-13%20155400-1.png)
+
+![Calendar events](images/image.png)
+
+## Development notes
+
+See [DEVELOPMENT.md](DEVELOPMENT.md) for the problems I ran into, the decisions behind the implementation, and how the sync evolved.
