@@ -3,6 +3,8 @@
 [![Notion Calendar Sync](https://github.com/smcdermott-commits/NotionCalendarSync/actions/workflows/notion-sync.yml/badge.svg)](https://github.com/smcdermott-commits/NotionCalendarSync/actions/workflows/notion-sync.yml)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-blue)
 
+[![Python Tests](https://github.com/smcdermott-commits/NotionCalendarSync/actions/workflows/tests.yml/badge.svg)](https://github.com/smcdermott-commits/NotionCalendarSync/actions/workflows/tests.yml)
+
 Automatically turns coursework deadlines in a Notion database into Google Calendar events—and keeps those events in sync as assignments change.
 
 Built with Python, the Notion API, and the Google Calendar API. GitHub Actions runs the sync on a schedule, so it does not depend on a personal computer being online.
@@ -178,7 +180,7 @@ Run the offline unit tests:
 python -m unittest discover -s tests -v
 ```
 
-The suite covers Notion property parsing, weekday-code parsing, schedule matching, and event-time construction. Tests do not require live API credentials.
+The suite covers Notion property parsing, weekday-code parsing, schedule matching, event-time construction, and recovery from stale Calendar event IDs. Tests do not require live API credentials. The test workflow also runs automatically on pushes and pull requests.
 
 ## Repository layout
 
