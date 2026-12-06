@@ -75,6 +75,29 @@ class StaleCalendarEventTests(unittest.TestCase):
 
         self.assertIsNone(result)
 
+    def test_delete_returns_true_when_event_is_already_missing(self):
+        class MissingEventResponse:
+            status = 404
+            reason = "Not Found"
+
+        class Request:
+            def execute(self):
+                raise HttpError(MissingEventResponse(), b"event not found")
+
+        class Events:
+            def delete(self, **_kwargs):
+                return Request()
+
+        class Calendar:
+            def events(self):
+                return Events()
+
+        with patch.object(sync, "calendar", Calendar()):
+            with patch.dict(os.environ, {"GOOGLE_CALENDAR_ID": "primary"}):
+                result = sync.delete_event("already-deleted-id")
+
+        self.assertTrue(result)
+
 
 class ScheduleParsingTests(unittest.TestCase):
     """Check that compact weekday schedules map to the right class time."""
