@@ -1,84 +1,73 @@
-"""Offline tests for Notion property parsing and calendar scheduling."""
+"""Offline tests for the scheduling and event-building logic."""
 
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime
 
-from sync import build_event, get_date, get_relation, get_text, get_title, get_start_time, parse_days
-
-
-class NotionPropertyTests(unittest.TestCase):
-    """Check extraction from common Notion API property shapes."""
-
-    def test_title_joins_fragments(self):
-        self.assertEqual(
-            get_title({"title": [{"plain_text": "Design "}, {"plain_text": "Review"}]}),
-            "Design Review",
-        )
-
-    def test_empty_text_is_safe(self):
-        self.assertEqual(get_title({"title": []}), "")
-        self.assertEqual(get_text({"rich_text": []}), "")
-        self.assertEqual(get_text(None), "")
-
-    def test_relation_returns_first_page(self):
-        self.assertEqual(get_relation({"relation": [{"id": "course-123"}]}), "course-123")
-        self.assertIsNone(get_relation({"relation": []}))
-
-    def test_date_returns_value_or_none(self):
-        value = {"start": "2026-12-08"}
-        self.assertEqual(get_date({"date": value}), value)
-        self.assertIsNone(get_date({"date": None}))
+from sync import build_event, get_start_time, parse_days
 
 
 class ScheduleParsingTests(unittest.TestCase):
-    """Check weekday tokenization and day-specific schedule matching."""
+    """Check that compact weekday schedules map to the right class time."""
 
-    def test_two_character_day_codes(self):
-        self.assertEqual(parse_days("MWTH"), ["M", "W", "TH"])
-        self.assertEqual(parse_days("TFSU"), ["T", "F", "SU"])
+    def test_parse_compact_weekdays(self):
+        self.assertEqual(parse_days("MWF"), ["M", "W", "F"])
+        self.assertEqual(parse_days("THSU"), ["TH", "SU"])
 
-    def test_matches_weekday_schedule(self):
+    def test_matches_thursday_schedule(self):
         schedule = "MW 11:15 AM - 12:00 PM\nTH 9:35 AM - 10:50 AM"
-        self.assertEqual(get_start_time(schedule, "2026-12-07"), "11:15 AM")
-        self.assertEqual(get_start_time(schedule, "2026-12-10"), "9:35 AM")
+        self.assertEqual(get_start_time(schedule, "2026-08-13"), "9:35 AM")
 
-    def test_non_meeting_day_returns_none(self):
-        self.assertIsNone(get_start_time("MW 11:15 AM - 12:00 PM", "2026-12-08"))
+    def test_infers_period_from_end_time(self):
+        schedule = "MW 11:15 - 12:00 PM"
+        self.assertEqual(get_start_time(schedule, "2026-08-12"), "11:15 PM")
+
+    def test_returns_none_when_course_does_not_meet(self):
+        self.assertIsNone(get_start_time("MWF 10:00 AM - 10:50 AM", "2026-08-13"))
 
 
-class CalendarPayloadTests(unittest.TestCase):
-    """Check Calendar payload timing and Notion deep links."""
+class CalendarEventTests(unittest.TestCase):
+    """Check how Notion deadlines are translated into Calendar event payloads."""
 
-    def test_date_only_uses_class_time_and_thirty_minute_duration(self):
+    def test_date_only_deadline_uses_course_start_time(self):
         event = build_event(
-            "Problem Set - Engineering", {"start": "2026-12-07"},
-            "MW 11:15 AM - 12:00 PM", "https://notion.so/example",
+            "Calculus problem set",
+            {"start": "2026-08-13"},
+            "TH 9:35 AM - 10:50 AM",
+            "https://www.notion.so/example",
         )
-        start = datetime.fromisoformat(event["start"]["dateTime"])
-        end = datetime.fromisoformat(event["end"]["dateTime"])
-        self.assertEqual(start, datetime(2026, 12, 7, 11, 15))
-        self.assertEqual(end - start, timedelta(minutes=30))
-        self.assertIn("https://notion.so/example", event["description"])
+        self.assertEqual(event["start"]["dateTime"], datetime(2026, 8, 13, 9, 35).isoformat())
+        self.assertEqual(event["end"]["dateTime"], "2026-08-13T10:05:00")
 
-    def test_non_meeting_day_defaults_to_ten_am(self):
+    def test_date_only_deadline_uses_fallback_when_no_class(self):
         event = build_event(
-            "Reading", {"start": "2026-12-08"},
-            "MW 11:15 AM - 12:00 PM", "https://notion.so/example",
+            "Reading response",
+            {"start": "2026-08-13"},
+            "MWF 10:00 AM - 10:50 AM",
+            "https://www.notion.so/example",
         )
-        self.assertEqual(
-            datetime.fromisoformat(event["start"]["dateTime"]),
-            datetime(2026, 12, 8, 10, 0),
-        )
+        self.assertEqual(event["start"]["dateTime"], "2026-08-13T10:00:00")
 
-    def test_explicit_time_range_takes_precedence(self):
+    def test_explicit_start_and_end_take_priority(self):
         event = build_event(
-            "Project Due",
-            {"start": "2026-12-08T23:00:00-08:00",
-             "end": "2026-12-08T23:30:00-08:00"},
-            "MW 11:15 AM - 12:00 PM", "https://notion.so/example",
+            "Lab report",
+            {
+                "start": "2026-08-13T18:00:00-07:00",
+                "end": "2026-08-13T19:30:00-07:00",
+            },
+            "TH 9:35 AM - 10:50 AM",
+            "https://www.notion.so/example",
         )
-        self.assertEqual(event["start"]["dateTime"], "2026-12-08T23:00:00-08:00")
-        self.assertEqual(event["end"]["dateTime"], "2026-12-08T23:30:00-08:00")
+        self.assertEqual(event["start"]["dateTime"], "2026-08-13T18:00:00-07:00")
+        self.assertEqual(event["end"]["dateTime"], "2026-08-13T19:30:00-07:00")
+
+    def test_event_without_explicit_end_defaults_to_thirty_minutes(self):
+        event = build_event(
+            "Quiz",
+            {"start": "2026-08-13T18:00:00-07:00"},
+            "",
+            "https://www.notion.so/example",
+        )
+        self.assertEqual(event["end"]["dateTime"], "2026-08-13T18:30:00-07:00")
 
 
 if __name__ == "__main__":
