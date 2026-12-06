@@ -81,6 +81,14 @@ The parser treats TH and SU as two-character day codes so they are not mistaken 
 
 **Result:** The most important scheduling behavior can be tested offline, without connecting to either service.
 
+### Recovering from deleted Calendar events
+
+**Problem:** A Notion assignment can retain an event ID after its matching event has been deleted directly in Google Calendar. Updating that stale ID returns a 404 and can stop the sync.
+
+**Decision:** Treat a 404 during an event update as a missing event, create a replacement, and write the replacement ID back to Notion. Other API errors still surface instead of being mistaken for a missing event.
+
+**Result:** A stale Notion reference is repaired automatically, and the rest of the sync can continue.
+
 ### Handling larger Notion databases
 
 **Problem:** Notion returns database query results in pages. Reading only the first response could leave later assignments unsynchronized.
