@@ -7,6 +7,8 @@ Automatically turns coursework deadlines in a Notion database into Google Calend
 
 Built with Python, the Notion API, and the Google Calendar API. GitHub Actions runs the sync on a schedule, so it does not depend on a personal computer being online.
 
+I built this to make Notion the source of truth for coursework while keeping my calendar up to date automatically. The goal is to avoid duplicate reminders, account for different class meeting times across the week, and remove events as soon as an assignment is marked complete.
+
 ## At a glance
 
 - **Creates events:** New Notion assignments become Google Calendar events.
