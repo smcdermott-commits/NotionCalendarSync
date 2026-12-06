@@ -1,19 +1,12 @@
 """Synchronize Notion coursework deadlines with Google Calendar.
 
-The script treats Notion as the source of truth:
-- New assignments create calendar events.
-- Existing assignments update their linked events.
-- Completed assignments remove their linked events.
-
-Credentials are loaded at runtime so importing this module is safe for tests.
+Scheduling helpers are import-safe and can be tested without API access.
+The external synchronization starts only when this file is run as a script.
 """
-
 from __future__ import annotations
 
-import logging
 import os
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
@@ -21,82 +14,39 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from notion_client import Client
 
-LOGGER = logging.getLogger(__name__)
+load_dotenv()
 
-CALENDAR_SCOPES = ["https://www.googleapis.com/auth/calendar"]
-CALENDAR_TIME_ZONE = "America/Los_Angeles"
+SCOPES = ["https://www.googleapis.com/auth/calendar"]
+TIME_ZONE = "America/Los_Angeles"
 DEFAULT_START_TIME = "10:00 AM"
 DEFAULT_EVENT_MINUTES = 30
-
 DAY_CODES = {
-    "Monday": "M",
-    "Tuesday": "T",
-    "Wednesday": "W",
-    "Thursday": "TH",
-    "Friday": "F",
-    "Saturday": "S",
-    "Sunday": "SU",
+    "Monday": "M", "Tuesday": "T", "Wednesday": "W",
+    "Thursday": "TH", "Friday": "F", "Saturday": "S", "Sunday": "SU",
 }
 
-
-def load_configuration() -> dict[str, str]:
-    """Load environment variables and validate the settings required to sync."""
-    load_dotenv()
-    required = (
-        "NOTION_TOKEN",
-        "DEADLINES_DATABASE_ID",
-        "GOOGLE_CALENDAR_ID",
-    )
-    missing = [key for key in required if not os.getenv(key)]
-    if missing:
-        raise RuntimeError(
-            "Missing required environment variable(s): " + ", ".join(missing)
-        )
-
-    token_path = Path(os.getenv("GOOGLE_TOKEN_FILE", "token.json"))
-    if not token_path.is_file():
-        raise FileNotFoundError(
-            f"Google OAuth token not found at {token_path}. "
-            "See README.md for setup instructions."
-        )
-
-    return {
-        "notion_token": os.environ["NOTION_TOKEN"],
-        "deadlines_database_id": os.environ["DEADLINES_DATABASE_ID"],
-        "calendar_id": os.environ["GOOGLE_CALENDAR_ID"],
-        "token_path": str(token_path),
-    }
-
-
-def create_clients(config: dict[str, str]) -> tuple[Client, Any]:
-    """Create authenticated Notion and Google Calendar API clients."""
-    notion = Client(auth=config["notion_token"])
-    credentials = Credentials.from_authorized_user_file(
-        config["token_path"], CALENDAR_SCOPES
-    )
-    calendar = build("calendar", "v3", credentials=credentials)
-    return notion, calendar
+# Clients are initialized by main(), never as an import side effect.
+notion: Client | None = None
+calendar: Any = None
 
 
 def get_title(prop: dict[str, Any] | None) -> str:
-    """Return the plain-text value of a Notion title property."""
+    """Extract all plain-text fragments from a Notion title property."""
     if not prop:
         return ""
     return "".join(item.get("plain_text", "") for item in prop.get("title", []))
 
 
 def get_text(prop: dict[str, Any] | None) -> str:
-    """Return the plain-text value of a Notion rich-text property."""
+    """Extract all plain-text fragments from a Notion rich-text property."""
     if not prop:
         return ""
     return "".join(item.get("plain_text", "") for item in prop.get("rich_text", []))
 
 
-def get_date(prop: dict[str, Any] | None) -> dict[str, str] | None:
+def get_date(prop: dict[str, Any] | None) -> dict[str, Any] | None:
     """Return a Notion date value, or None when the property is empty."""
-    if not prop:
-        return None
-    return prop.get("date")
+    return prop.get("date") if prop else None
 
 
 def get_relation(prop: dict[str, Any] | None) -> str | None:
@@ -104,261 +54,188 @@ def get_relation(prop: dict[str, Any] | None) -> str | None:
     if not prop:
         return None
     relations = prop.get("relation", [])
-    return relations[0]["id"] if relations else None
-
-
-def get_course(notion: Client, course_id: str) -> tuple[str, str]:
-    """Fetch a related course page and return its name and meeting schedule."""
-    page = notion.pages.retrieve(course_id)
-    properties = page["properties"]
-    return (
-        get_title(properties.get("Name")),
-        get_text(properties.get("Time")),
-    )
+    return relations[0].get("id") if relations else None
 
 
 def parse_days(days: str) -> list[str]:
-    """Split compact weekday codes (for example, MWF or TH) into day tokens."""
+    """Split compact weekday codes such as MWTH into individual day tokens."""
     result: list[str] = []
     index = 0
-
     while index < len(days):
         if days.startswith(("TH", "SU"), index):
-            result.append(days[index : index + 2])
+            result.append(days[index:index + 2])
             index += 2
         else:
             result.append(days[index])
             index += 1
-
     return result
 
 
 def get_start_time(schedule: str, date: str) -> str | None:
-    """Find the course start time for the weekday on which an assignment is due.
-
-    Schedule lines use a compact format such as 'MWF 11:15 AM - 12:00 PM'.
-    If the start time omits AM/PM, the period is inferred from the end time.
-    """
+    """Find the course start time for the weekday containing the given date."""
     weekday = datetime.strptime(date, "%Y-%m-%d").strftime("%A")
     day_code = DAY_CODES[weekday]
 
     for line in schedule.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-
-        parts = line.split(maxsplit=1)
+        parts = line.strip().split(maxsplit=1)
         if len(parts) != 2 or day_code not in parse_days(parts[0]):
             continue
 
-        time_parts = parts[1].split("-", maxsplit=1)
-        if len(time_parts) != 2:
+        start, separator, end = parts[1].partition("-")
+        if not separator:
             continue
+        start, end = start.strip(), end.strip()
 
-        start, end = (part.strip() for part in time_parts)
-        start_upper, end_upper = start.upper(), end.upper()
-
-        if "AM" in start_upper:
-            period = "AM"
-        elif "PM" in start_upper:
-            period = "PM"
-        elif "AM" in end_upper:
-            period = "AM"
-        elif "PM" in end_upper:
-            period = "PM"
-        else:
+        period = next(
+            (marker for marker in ("AM", "PM")
+             if marker in start.upper() or marker in end.upper()),
+            None,
+        )
+        if period is None:
             continue
-
-        if "AM" not in start_upper and "PM" not in start_upper:
+        if "AM" not in start.upper() and "PM" not in start.upper():
             start = f"{start} {period}"
         return start
-
     return None
 
 
 def build_event(
     title: str,
-    deadline: dict[str, str],
+    deadline: dict[str, Any],
     schedule: str,
     notion_url: str,
 ) -> dict[str, Any]:
-    """Build a Google Calendar event using an explicit deadline or class time.
+    """Build a Calendar event payload using explicit or course-derived timing.
 
-    Explicit Notion times take priority. Date-only deadlines use the matching
-    course meeting time, falling back to 10:00 AM when the course does not meet
-    that day. Events without an explicit end time last 30 minutes.
+    A date-only deadline uses the matching course start time, or 10:00 AM if
+    the course does not meet that day. Such events default to 30 minutes.
+    Explicit Notion start/end times take precedence over the course schedule.
     """
-    start_value = deadline["start"]
-    end_value = deadline.get("end")
+    start = deadline["start"]
+    end = deadline.get("end")
 
-    if "T" in start_value:
-        start_dt = datetime.fromisoformat(start_value)
-        if end_value and "T" in end_value:
-            end_dt = datetime.fromisoformat(end_value)
-        else:
-            end_dt = start_dt + timedelta(minutes=DEFAULT_EVENT_MINUTES)
-    else:
-        start_time = get_start_time(schedule, start_value) or DEFAULT_START_TIME
-        time_format = (
-            "%Y-%m-%d %I:%M %p" if ":" in start_time else "%Y-%m-%d %I %p"
+    if "T" in start:
+        start_dt = datetime.fromisoformat(start)
+        end_dt = (
+            datetime.fromisoformat(end)
+            if end and "T" in end
+            else start_dt + timedelta(minutes=DEFAULT_EVENT_MINUTES)
         )
-        start_dt = datetime.strptime(f"{start_value} {start_time}", time_format)
+    else:
+        start_time = get_start_time(schedule, start) or DEFAULT_START_TIME
+        fmt = "%Y-%m-%d %I:%M %p" if ":" in start_time else "%Y-%m-%d %I %p"
+        start_dt = datetime.strptime(f"{start} {start_time}", fmt)
         end_dt = start_dt + timedelta(minutes=DEFAULT_EVENT_MINUTES)
 
     return {
         "summary": title,
         "description": f"Open assignment in Notion:\n{notion_url}",
-        "start": {
-            "dateTime": start_dt.isoformat(),
-            "timeZone": CALENDAR_TIME_ZONE,
-        },
-        "end": {
-            "dateTime": end_dt.isoformat(),
-            "timeZone": CALENDAR_TIME_ZONE,
-        },
+        "start": {"dateTime": start_dt.isoformat(), "timeZone": TIME_ZONE},
+        "end": {"dateTime": end_dt.isoformat(), "timeZone": TIME_ZONE},
     }
 
 
-def create_event(
-    calendar: Any,
-    calendar_id: str,
-    title: str,
-    deadline: dict[str, str],
-    schedule: str,
-    notion_url: str,
-) -> str:
-    """Create a calendar event, verify it can be retrieved, and return its ID."""
+def get_course(course_id: str) -> tuple[str, str]:
+    """Retrieve a course's name and weekly meeting schedule from Notion."""
+    if notion is None:
+        raise RuntimeError("Notion client has not been initialized.")
+    page = notion.pages.retrieve(course_id)
+    properties = page["properties"]
+    return get_title(properties["Name"]), get_text(properties["Time"])
+
+
+def create_event(title: str, deadline: dict[str, Any], schedule: str, notion_url: str) -> str:
+    """Create and verify a Calendar event, returning its Google event ID."""
+    if calendar is None:
+        raise RuntimeError("Google Calendar client has not been initialized.")
     event = build_event(title, deadline, schedule, notion_url)
-    created = (
-        calendar.events()
-        .insert(calendarId=calendar_id, body=event)
-        .execute()
-    )
-    # Verify the event exists before saving its ID back to Notion.
-    calendar.events().get(
-        calendarId=calendar_id, eventId=created["id"]
+    created = calendar.events().insert(
+        calendarId=os.environ["GOOGLE_CALENDAR_ID"], body=event
     ).execute()
-    LOGGER.info("Created calendar event: %s", title)
+    calendar.events().get(
+        calendarId=os.environ["GOOGLE_CALENDAR_ID"], eventId=created["id"]
+    ).execute()
+    print(f"Created calendar event: {title} ({created['id']})")
     return created["id"]
 
 
 def update_event(
-    calendar: Any,
-    calendar_id: str,
-    event_id: str,
-    title: str,
-    deadline: dict[str, str],
-    schedule: str,
-    notion_url: str,
+    event_id: str, title: str, deadline: dict[str, Any],
+    schedule: str, notion_url: str,
 ) -> str:
-    """Update an existing calendar event and return its event ID."""
-    event = build_event(title, deadline, schedule, notion_url)
-    updated = (
-        calendar.events()
-        .update(calendarId=calendar_id, eventId=event_id, body=event)
-        .execute()
-    )
+    """Update an existing Calendar event with the latest Notion information."""
+    if calendar is None:
+        raise RuntimeError("Google Calendar client has not been initialized.")
+    updated = calendar.events().update(
+        calendarId=os.environ["GOOGLE_CALENDAR_ID"],
+        eventId=event_id,
+        body=build_event(title, deadline, schedule, notion_url),
+    ).execute()
     return updated["id"]
 
 
-def delete_event(calendar: Any, calendar_id: str, event_id: str) -> bool:
-    """Delete a calendar event; return False if Google rejects the deletion."""
+def delete_event(event_id: str) -> bool:
+    """Delete a linked Calendar event; return False if the API call fails."""
+    if calendar is None:
+        raise RuntimeError("Google Calendar client has not been initialized.")
     try:
         calendar.events().delete(
-            calendarId=calendar_id, eventId=event_id
+            calendarId=os.environ["GOOGLE_CALENDAR_ID"], eventId=event_id
         ).execute()
         return True
-    except Exception:
-        LOGGER.exception("Could not delete Google Calendar event %s", event_id)
+    except Exception as error:
+        print(f"Could not delete calendar event {event_id}: {error}")
         return False
 
 
-def get_assignments(notion: Client, database_id: str) -> list[dict[str, Any]]:
-    """Retrieve every assignment from the configured Notion database.
+def sync_assignments() -> None:
+    """Create, update, or remove Calendar events for Notion assignments."""
+    if notion is None:
+        raise RuntimeError("Notion client has not been initialized.")
 
-    Notion paginates database queries. Follow each cursor so larger coursework
-    databases are not silently cut off after the first page.
-    """
-    database = notion.databases.retrieve(database_id=database_id)
+    database = notion.databases.retrieve(
+        database_id=os.environ["DEADLINES_DATABASE_ID"]
+    )
     data_source_id = database["data_sources"][0]["id"]
-    assignments: list[dict[str, Any]] = []
-    cursor = None
+    assignments = notion.data_sources.query(data_source_id=data_source_id)
 
-    while True:
-        response = notion.data_sources.query(
-            data_source_id=data_source_id,
-            start_cursor=cursor,
-        )
-        assignments.extend(response["results"])
-        if not response.get("has_more"):
-            break
-        cursor = response.get("next_cursor")
-        if not cursor:
-            break
-
-    return assignments
-
-
-def sync_assignments(
-    notion: Client,
-    calendar: Any,
-    assignments: list[dict[str, Any]],
-    calendar_id: str,
-) -> None:
-    """Create, update, or remove calendar events to match Notion assignments."""
-    for assignment in assignments:
+    for assignment in assignments["results"]:
         properties = assignment["properties"]
-        name = get_title(properties.get("Name"))
-        status_property = properties.get("Status", {}).get("status") or {}
-        status = status_property.get("name", "")
-        event_id = get_text(properties.get("Google Event ID"))
+        name = get_title(properties["Name"])
+        status = properties["Status"]["status"]["name"]
+        event_id = get_text(properties["Google Event ID"])
         notion_url = assignment["url"]
+        print(f"\nProcessing: {name} [{status}]")
 
-        LOGGER.info("Processing: %s", name)
-
+        # Completed work is removed from Calendar; retain the ID if deletion fails.
         if status == "Done":
-            if event_id and delete_event(calendar, calendar_id, event_id):
+            if event_id and delete_event(event_id):
                 notion.pages.update(
                     page_id=assignment["id"],
                     properties={"Google Event ID": {"rich_text": []}},
                 )
-                LOGGER.info("Removed completed assignment: %s", name)
+                print(f"Removed completed assignment: {name}")
             continue
 
-        deadline = get_date(properties.get("Deadline"))
-        if not deadline:
-            LOGGER.info("Skipping %s: no deadline is set", name)
+        deadline = get_date(properties["Deadline"])
+        if deadline is None:
+            print(f"Skipping {name}: no deadline is set.")
             continue
 
-        course_id = get_relation(properties.get("Course"))
+        course_id = get_relation(properties["Course"])
         if not course_id:
-            LOGGER.info("Skipping %s: no course is linked", name)
+            print(f"Skipping {name}: no course is linked.")
             continue
 
-        course_name, course_schedule = get_course(notion, course_id)
+        course_name, course_schedule = get_course(course_id)
         title = f"{name} - {course_name}"
 
         if event_id:
-            update_event(
-                calendar,
-                calendar_id,
-                event_id,
-                title,
-                deadline,
-                course_schedule,
-                notion_url,
-            )
-            LOGGER.info("Updated: %s", title)
+            update_event(event_id, title, deadline, course_schedule, notion_url)
+            print(f"Updated: {title}")
             continue
 
-        new_event_id = create_event(
-            calendar,
-            calendar_id,
-            title,
-            deadline,
-            course_schedule,
-            notion_url,
-        )
+        new_event_id = create_event(title, deadline, course_schedule, notion_url)
         notion.pages.update(
             page_id=assignment["id"],
             properties={
@@ -367,21 +244,29 @@ def sync_assignments(
                 }
             },
         )
-        LOGGER.info("Added: %s", title)
+        print(f"Linked new event to Notion: {title}")
 
 
 def main() -> None:
-    """Run one synchronization cycle."""
-    logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s %(levelname)s %(message)s",
-    )
-    config = load_configuration()
-    notion, calendar = create_clients(config)
-    assignments = get_assignments(notion, config["deadlines_database_id"])
-    LOGGER.info("Found %d assignment(s) to check", len(assignments))
-    sync_assignments(notion, calendar, assignments, config["calendar_id"])
-    LOGGER.info("Notion-to-Calendar sync finished")
+    """Validate configuration, initialize API clients, and run the sync."""
+    global notion, calendar
+
+    required = ("NOTION_TOKEN", "DEADLINES_DATABASE_ID", "GOOGLE_CALENDAR_ID")
+    missing = [key for key in required if not os.getenv(key)]
+    if missing:
+        raise RuntimeError("Missing environment variables: " + ", ".join(missing))
+    if not os.path.exists("token.json"):
+        raise FileNotFoundError(
+            "token.json was not found. See README.md for Google OAuth setup."
+        )
+
+    notion = Client(auth=os.environ["NOTION_TOKEN"])
+    credentials = Credentials.from_authorized_user_file("token.json", SCOPES)
+    calendar = build("calendar", "v3", credentials=credentials)
+
+    print("Starting Notion to Google Calendar sync")
+    sync_assignments()
+    print("Sync complete.")
 
 
 if __name__ == "__main__":
