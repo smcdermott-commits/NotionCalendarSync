@@ -96,11 +96,11 @@ def get_start_time(schedule: str, date: str) -> str | None:
             end_period = "AM" if "AM" in end_upper else "PM"
             start_hour = int(start.split(":", maxsplit=1)[0])
             end_hour = int(end.split(":", maxsplit=1)[0].split()[0])
-            # "11:15 - 12:00 PM" crosses noon, so the start is still AM.
-            if end_period == "PM" and end_hour == 12 and start_hour < 12:
-                period = "AM"
-            elif end_period == "AM" and end_hour == 12 and start_hour < 12:
-                period = "PM"
+            # Infer the start period when a range crosses noon or midnight.
+            crosses_meridiem = start_hour > end_hour and start_hour != 12
+            reaches_twelve = end_hour == 12 and start_hour < 12
+            if crosses_meridiem or reaches_twelve:
+                period = "AM" if end_period == "PM" else "PM"
             else:
                 period = end_period
         else:
