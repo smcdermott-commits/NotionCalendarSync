@@ -3,7 +3,30 @@
 import unittest
 from datetime import datetime
 
-from sync import build_event, get_start_time, parse_days
+from sync import build_event, get_date, get_relation, get_start_time, get_text, get_title, parse_days
+
+
+
+class NotionPropertyTests(unittest.TestCase):
+    """Check extraction of values from common Notion property shapes."""
+
+    def test_title_joins_all_text_fragments(self):
+        self.assertEqual(
+            get_title({"title": [{"plain_text": "Lab "}, {"plain_text": "report"}]}),
+            "Lab report",
+        )
+
+    def test_rich_text_joins_all_text_fragments(self):
+        self.assertEqual(
+            get_text({"rich_text": [{"plain_text": "Due "}, {"plain_text": "Friday"}]}),
+            "Due Friday",
+        )
+
+    def test_empty_properties_are_handled(self):
+        self.assertEqual(get_title(None), "")
+        self.assertEqual(get_text({}), "")
+        self.assertIsNone(get_date({"date": None}))
+        self.assertIsNone(get_relation({"relation": []}))
 
 
 class ScheduleParsingTests(unittest.TestCase):
@@ -35,7 +58,10 @@ class CalendarEventTests(unittest.TestCase):
             "TH 9:35 AM - 10:50 AM",
             "https://www.notion.so/example",
         )
-        self.assertEqual(event["start"]["dateTime"], datetime(2026, 8, 13, 9, 35).isoformat())
+        self.assertEqual(
+            event["start"]["dateTime"],
+            datetime(2026, 8, 13, 9, 35).isoformat(),
+        )
         self.assertEqual(event["end"]["dateTime"], "2026-08-13T10:05:00")
 
     def test_date_only_deadline_uses_fallback_when_no_class(self):
