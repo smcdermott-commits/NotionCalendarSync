@@ -204,6 +204,13 @@ def delete_event(event_id: str) -> bool:
             calendarId=os.environ["GOOGLE_CALENDAR_ID"], eventId=event_id
         ).execute()
         return True
+    except HttpError as error:
+        if error.resp.status == 404:
+            # The desired end state is already true: the event is absent.
+            print(f"Calendar event {event_id} was already deleted.")
+            return True
+        print(f"Could not delete calendar event {event_id}: {error}")
+        return False
     except Exception as error:
         print(f"Could not delete calendar event {event_id}: {error}")
         return False
