@@ -1,190 +1,103 @@
-# Development Log
+# Development Notes
 
-A record of significant features, technical challenges, debugging,
-and design decisions made during development. 
+A concise record of the engineering decisions behind the synchronization
+system: the problem each iteration addressed, the implementation, and the
+resulting behavior.
 
-<br/>
+## Synchronization behavior
 
-<details><summary><h2>August 2026 — Existing Assignment Synchronization</h2></summary>
+### Create, update, and deduplicate events
 
-### Problem
+**Problem:** Repeated scheduled runs must not create a new Calendar event for
+an assignment that already has one. Changes made in Notion should also appear
+in Calendar.
 
-The synchronization could create new Google Calendar events and prevent
-duplicates, but existing events were not being updated when information
-such as the assignment name, deadline, or course changed in Notion.
+**Implementation:** Each Notion assignment stores its corresponding Google
+Calendar event ID in the Google Event ID property. The sync uses that ID to
+update an existing event; when no ID exists, it creates an event and writes
+the returned ID back to Notion.
 
-### Implementation
+**Result:** Later runs can find and update the same event instead of creating
+duplicates.
 
-Updated the synchronization logic to check whether an assignment already
-has a Google Event ID.
+### Remove events when assignments are completed
 
-If a Google Event ID exists, the corresponding Google Calendar event is
-updated with the current assignment information.
-If no Google Event ID exists, a new Google Calendar event is created.
-After creating a new event, its Google Event ID is saved to the Notion
-assignment.
-### Result
+**Problem:** Completing an assignment in Notion should remove its reminder
+from Google Calendar.
 
-Existing Google Calendar events now stay synchronized with changes made in
-Notion, while new assignments continue to create only one calendar event.
-</details>
+**Implementation:** When an assignment's status is Done, the sync deletes the
+event referenced by its stored ID. It clears the Notion property only after
+the deletion succeeds.
 
-<details><summary><h2>August 2026 — Explicit Assignment Times</h2></summary>
+**Result:** Completed work is removed from the calendar without discarding
+the reference when a deletion fails.
 
-### Problem
-Some assignments are due at a specific time that differs from the normal
-class meeting time. Others may be due on a day when the course does not
-meet at all.
+### Match class times to the deadline weekday
 
-Using the course schedule in these cases could result in an incorrect
-Google Calendar event time.
+**Problem:** Some courses meet at different times depending on the day, so a
+single fixed time per course can place deadlines incorrectly.
 
-### Implementation
-Updated the deadline handling to account for optional times specified
-directly in Notion.
+**Implementation:** The scheduler determines the weekday of a date-only
+deadline, tokenizes the course's compact day codes, and selects the matching
+schedule line.
 
-The synchronization now:
+**Result:** A Thursday deadline can use the Thursday meeting time rather than
+the Monday/Wednesday time.
 
-1. Checks whether the Notion deadline includes a specific time.
-2. Uses the specified start time when one is provided.
-3. Uses the specified end time when a time range is provided.
-4. Falls back to the course's scheduled class time when no time is
-   specified.
-5. Defaults to 10:00 AM when no time is specified and the course does not
-   meet on that day.
-6. Uses the appropriate event duration based on whether an explicit time
-   range was provided.
+### Respect explicit deadline times
 
-### Result
-Assignments with specific times in Notion now take priority over the
-course schedule, while assignments without specified times continue to
-use the appropriate class meeting time or the 10:00 AM fallback. </details>
+**Problem:** Some assignments have a specific deadline time that differs
+from the normal class meeting time—or are due on a day the course does not
+meet.
 
-<details><summary><h2> August 2026 — Calendar Event Visibility </h2></summary>
+**Implementation:** A time included directly in the Notion date property takes
+priority. Date-only deadlines use the matching course start time, with a
+10:00 AM fallback when no meeting is scheduled that day.
 
-### Problem
-The synchronization initially created very short Google Calendar events,
-making assignments difficult to distinguish visually in the calendar.
+**Result:** Explicit deadline information takes precedence over inferred
+course timing.
 
-### Implementation
-Increased the default Google Calendar event duration from 1 minute to
-30 minutes.
+### Make events visible in Calendar
 
-The event still represents the assignment deadline rather than the actual
-class duration, but the longer duration makes assignments easier to see
-and identify when viewing the calendar.
+**Problem:** Very short events were difficult to notice in a calendar view.
 
-### Result
-Assignment events are now displayed as 30-minute blocks in Google Calendar,
-making deadlines more visually prominent and easier to distinguish from
-other calendar events. </details>
+**Implementation:** Date-only deadlines receive a default 30-minute event
+duration. Explicit Notion date ranges retain their supplied start and end.
 
+**Result:** Deadline reminders are easier to see while preserving explicitly
+entered durations.
 
-<details><summary><h2> August 2026 — Day-Specific Course Schedules </h2></summary>
+## Automation and credential handling
 
-### Problem
-Some courses meet at different times depending on the day of the week.
+### Run without a personal computer
 
-For example:
+**Problem:** Local execution required the developer's computer to be available.
 
-    MW 11:15 AM - 12:00 PM
-    TH 9:35 AM - 10:50 AM
+**Implementation:** GitHub Actions installs dependencies and runs the sync on a
+two-hour schedule. A manual workflow trigger supports testing.
 
-Using one fixed time for each course would therefore create incorrect
-calendar events.
+**Result:** Synchronization runs in GitHub-hosted automation.
 
-### Implementation
-Added schedule parsing that:
+### Keep credentials out of source control
 
-1. Determines the weekday of the assignment deadline.
-2. Converts the weekday into the corresponding schedule code.
-3. Parses the course's schedule entries.
-4. Finds the entry matching that weekday.
-5. Extracts the appropriate class start time.
-6. Uses that time when creating the Google Calendar event.
+**Problem:** The Notion integration token and Google OAuth credentials are
+required at runtime but must not be exposed in a public repository.
 
-### Result
-An assignment due on Thursday can be scheduled using the Thursday class
-time rather than the Monday/Wednesday class time.
-</details>
+**Implementation:** Local credentials are stored in ignored files. GitHub
+Actions receives values through repository secrets and writes temporary
+runtime files during the job.
 
-<details><summary><h2> June 2026 — Secure Credential Management </h2></summary>
+**Result:** The repository can remain public without committing API tokens
+or OAuth credentials.
 
-### Problem
-The program requires sensitive credentials including the Notion API token
-and Google OAuth credentials. These should not be committed to a public
-GitHub repository.
+## Reliability improvements
 
-### Implementation
-- Added sensitive files such as `.env`, `token.json`, and
-  `credentials.json` to `.gitignore`.
-- Stored credentials in GitHub Actions Secrets.
-- Reconstructed the required credential files during workflow execution.
-- Used environment variables for configuration such as database IDs and
-  calendar IDs.
+Scheduling and property-parsing helpers are independent from API
+initialization. This makes core behavior testable without live accounts,
+network access, or real credentials.
 
-### Result
-The repository can remain public without exposing API tokens or OAuth
-credentials.
-</details>
+Run the offline suite with:
 
-<details><summary><h2> June 2026 — GitHub Actions Deployment </h2></summary>
-
-### Problem
-The synchronization worked locally, but required manually running
-`sync.py`.
-
-The goal was to make the system operate automatically without relying on
-my personal computer being turned on.
-
-### Implementation
-- Added a GitHub Actions workflow.
-- Configured GitHub Actions to install Python and project dependencies.
-- Added the required environment variables and credentials as GitHub
-  repository secrets.
-- Configured the workflow to execute `sync.py`.
-- Added a scheduled cron trigger for automatic execution.
-- Retained a manual `workflow_dispatch` trigger for testing.
-
-### Result
-The synchronization can run in the cloud without requiring the local
-computer to be running.
-</details>
-
-<details><summary><h2> June 2026 — Assignment Completion Synchronization </h2></summary>
-
-### Problem
-The initial system could create calendar events, but marking an assignment
-as `Done` in Notion did not remove its corresponding calendar event.
-
-### Implementation
-Added logic to check the assignment's Notion status.
-
-If the status is `Done`:
-
-1. Check whether a Google Event ID exists.
-2. Delete the corresponding Google Calendar event.
-3. Clear the Google Event ID from the Notion assignment.
-
-### Result
-Completing an assignment in Notion now automatically removes its
-corresponding calendar event during the next synchronization.
-</details>
-
-<details><summary><h2> June 2026 — Duplicate Prevention</h2></summary>
-
-### Problem
-GitHub Actions would eventually run the synchronization repeatedly.
-Without additional logic, every run would create another Google Calendar
-event for every assignment.
-
-### Implementation
-Before creating an event, the program checks whether the assignment already
-contains a Google Event ID.
-
-If one exists, the assignment is skipped.
-
-### Result
-Running the synchronization multiple times no longer creates duplicate
-calendar events.
-</details>
+```bash
+python -m unittest discover -s tests -v
+```
