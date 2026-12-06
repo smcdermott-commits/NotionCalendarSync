@@ -11,6 +11,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 from google.oauth2.credentials import Credentials
+from googleapiclient.errors import HttpError
 from googleapiclient.discovery import build
 from notion_client import Client
 
@@ -178,12 +179,20 @@ def update_event(
     """Update an existing Calendar event with the latest Notion information."""
     if calendar is None:
         raise RuntimeError("Google Calendar client has not been initialized.")
-    updated = calendar.events().update(
-        calendarId=os.environ["GOOGLE_CALENDAR_ID"],
-        eventId=event_id,
-        body=build_event(title, deadline, schedule, notion_url),
-    ).execute()
-    return updated["id"]
+    try:
+        updated = calendar.events().update(
+            calendarId=os.environ["GOOGLE_CALENDAR_ID"],
+            eventId=event_id,
+            body=build_event(title, deadline, schedule, notion_url),
+        ).execute()
+        return updated["id"]
+    except HttpError as error:
+        if error.resp.status == 404:
+            # The Notion reference may outlive an event deleted directly in
+            # Google Calendar. Let the caller create a replacement and relink it.
+            print(f"Calendar event {event_id} no longer exists; it will be recreated.")
+            return None
+        raise
 
 
 def delete_event(event_id: str) -> bool:
@@ -255,8 +264,26 @@ def sync_assignments() -> None:
         title = f"{name} - {course_name}"
 
         if event_id:
-            update_event(event_id, title, deadline, course_schedule, notion_url)
-            print(f"Updated: {title}")
+            updated_id = update_event(
+                event_id, title, deadline, course_schedule, notion_url
+            )
+            if updated_id:
+                print(f"Updated: {title}")
+                continue
+
+            # Repair stale Notion links instead of aborting the whole sync.
+            new_event_id = create_event(
+                title, deadline, course_schedule, notion_url
+            )
+            notion.pages.update(
+                page_id=assignment["id"],
+                properties={
+                    "Google Event ID": {
+                        "rich_text": [{"text": {"content": new_event_id}}]
+                    }
+                },
+            )
+            print(f"Recreated missing Calendar event: {title}")
             continue
 
         new_event_id = create_event(title, deadline, course_schedule, notion_url)
