@@ -1,9 +1,22 @@
 """Offline tests for the scheduling and event-building logic."""
 
+import os
 import unittest
 from datetime import datetime
+from unittest.mock import patch
 
-from sync import build_event, get_date, get_relation, get_start_time, get_text, get_title, parse_days
+from googleapiclient.errors import HttpError
+
+import sync
+from sync import (
+    build_event,
+    get_date,
+    get_relation,
+    get_start_time,
+    get_text,
+    get_title,
+    parse_days,
+)
 
 
 
@@ -27,6 +40,40 @@ class NotionPropertyTests(unittest.TestCase):
         self.assertEqual(get_text({}), "")
         self.assertIsNone(get_date({"date": None}))
         self.assertIsNone(get_relation({"relation": []}))
+
+
+
+class StaleCalendarEventTests(unittest.TestCase):
+    """A deleted event should be reported to the sync so it can be recreated."""
+
+    def test_update_returns_none_for_missing_calendar_event(self):
+        class MissingEventResponse:
+            status = 404
+            reason = "Not Found"
+
+        class Request:
+            def execute(self):
+                raise HttpError(MissingEventResponse(), b"event not found")
+
+        class Events:
+            def update(self, **_kwargs):
+                return Request()
+
+        class Calendar:
+            def events(self):
+                return Events()
+
+        with patch.object(sync, "calendar", Calendar()):
+            with patch.dict(os.environ, {"GOOGLE_CALENDAR_ID": "primary"}):
+                result = sync.update_event(
+                    "stale-id",
+                    "Assignment",
+                    {"start": "2026-08-13"},
+                    "TH 9:35 AM - 10:50 AM",
+                    "https://www.notion.so/example",
+                )
+
+        self.assertIsNone(result)
 
 
 class ScheduleParsingTests(unittest.TestCase):
