@@ -1,5 +1,1 @@
-notion-client
-google-api-python-client
-google-auth-httplib2
-google-auth-oauthlib
-python-dotenv
+notion-client\ngoogle-api-python-client\ngoogle-auth-httplib2\ngoogle-auth-oauthlib\npython-dotenv\n
