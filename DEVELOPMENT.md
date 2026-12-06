@@ -1,103 +1,100 @@
 # Development Notes
 
-A concise record of the engineering decisions behind the synchronization
-system: the problem each iteration addressed, the implementation, and the
-resulting behavior.
+This file records the main problems, decisions, and improvements behind the project. I kept the notes focused on the reasoning behind each change rather than listing every small edit.
 
-## Synchronization behavior
+## Current behavior
 
-### Create, update, and deduplicate events
+The sync reads assignment records from the Notion Deadlines database and uses the linked course page to determine the event title and, when needed, the event time.
 
-**Problem:** Repeated scheduled runs must not create a new Calendar event for
-an assignment that already has one. Changes made in Notion should also appear
-in Calendar.
+- An assignment with no deadline or no linked course is skipped.
+- An assignment with no saved Google event ID gets a new event. The new ID is written back to Notion.
+- An assignment with an existing event ID updates that event rather than creating a duplicate.
+- An assignment marked Done has its linked event deleted. The ID is cleared in Notion only after deletion succeeds.
+- Explicit Notion deadline times take priority over the course meeting schedule.
+- Date-only deadlines use the course's start time for that weekday, or 10:00 AM if the course does not meet that day.
+- Events default to 30 minutes unless Notion provides an explicit start and end time.
 
-**Implementation:** Each Notion assignment stores its corresponding Google
-Calendar event ID in the Google Event ID property. The sync uses that ID to
-update an existing event; when no ID exists, it creates an event and writes
-the returned ID back to Notion.
+## Design decisions and iterations
 
-**Result:** Later runs can find and update the same event instead of creating
-duplicates.
+### Making repeated runs safe
 
-### Remove events when assignments are completed
+**Problem:** GitHub Actions runs the script repeatedly. Creating a new event every time would quickly fill the calendar with duplicates.
 
-**Problem:** Completing an assignment in Notion should remove its reminder
-from Google Calendar.
+**Decision:** Store the Google Calendar event ID in a rich-text property on each Notion assignment. That ID acts as the link between the two services.
 
-**Implementation:** When an assignment's status is Done, the sync deletes the
-event referenced by its stored ID. It clears the Notion property only after
-the deletion succeeds.
+**Result:** Later runs can update the existing event. When an assignment is completed, the same ID identifies the event to delete.
 
-**Result:** Completed work is removed from the calendar without discarding
-the reference when a deletion fails.
+### Handling course schedules that vary by weekday
 
-### Match class times to the deadline weekday
+**Problem:** Some courses meet at different times on different days. A single course-level time would place deadlines incorrectly when the due date falls on another meeting day.
 
-**Problem:** Some courses meet at different times depending on the day, so a
-single fixed time per course can place deadlines incorrectly.
+**Decision:** Parse the weekday code at the beginning of each schedule line and compare it with the weekday of the assignment deadline.
 
-**Implementation:** The scheduler determines the weekday of a date-only
-deadline, tokenizes the course's compact day codes, and selects the matching
-schedule line.
+For example:
 
-**Result:** A Thursday deadline can use the Thursday meeting time rather than
-the Monday/Wednesday time.
+\`\`\`text
+MW 11:15 AM - 12:00 PM
+TH 9:35 AM - 10:50 AM
+\`\`\`
 
-### Respect explicit deadline times
+The parser treats TH and SU as two-character day codes so they are not mistaken for separate weekday entries.
 
-**Problem:** Some assignments have a specific deadline time that differs
-from the normal class meeting time—or are due on a day the course does not
-meet.
+**Result:** A Thursday deadline can use the Thursday meeting time rather than the Monday/Wednesday time.
 
-**Implementation:** A time included directly in the Notion date property takes
-priority. Date-only deadlines use the matching course start time, with a
-10:00 AM fallback when no meeting is scheduled that day.
+### Supporting explicit deadline times
 
-**Result:** Explicit deadline information takes precedence over inferred
-course timing.
+**Problem:** Not every assignment is due at the normal class meeting time. Some deadlines include a specific time or time range directly in Notion.
 
-### Make events visible in Calendar
+**Decision:** Give an explicit Notion time priority over the course schedule. If Notion provides an end time, use it; otherwise, create a 30-minute event.
 
-**Problem:** Very short events were difficult to notice in a calendar view.
+**Result:** The course schedule is only used when the deadline is date-only.
 
-**Implementation:** Date-only deadlines receive a default 30-minute event
-duration. Explicit Notion date ranges retain their supplied start and end.
+### Choosing a fallback time
 
-**Result:** Deadline reminders are easier to see while preserving explicitly
-entered durations.
+**Problem:** An assignment can be due on a day when its course does not meet. In that case, there is no matching course time to use.
 
-## Automation and credential handling
+**Decision:** Use 10:00 AM as a predictable fallback rather than skipping the assignment.
 
-### Run without a personal computer
+**Result:** Date-only deadlines still appear in Calendar even when the course has no meeting on that weekday.
 
-**Problem:** Local execution required the developer's computer to be available.
+### Moving scheduled execution to GitHub Actions
 
-**Implementation:** GitHub Actions installs dependencies and runs the sync on a
-two-hour schedule. A manual workflow trigger supports testing.
+**Problem:** Running the script manually meant the calendar could become stale whenever I forgot to start it.
 
-**Result:** Synchronization runs in GitHub-hosted automation.
+**Decision:** Add a scheduled GitHub Actions workflow, with a manual trigger for testing and troubleshooting.
 
-### Keep credentials out of source control
+**Result:** The sync can run on a recurring schedule without depending on my personal computer being on.
 
-**Problem:** The Notion integration token and Google OAuth credentials are
-required at runtime but must not be exposed in a public repository.
+### Keeping credentials out of source control
 
-**Implementation:** Local credentials are stored in ignored files. GitHub
-Actions receives values through repository secrets and writes temporary
-runtime files during the job.
+**Problem:** The integration needs a Notion token and Google OAuth credentials. Committing either would expose access to personal data.
 
-**Result:** The repository can remain public without committing API tokens
-or OAuth credentials.
+**Decision:** Keep local credentials in ignored files and store the values needed by the scheduled workflow as GitHub Actions secrets.
 
-## Reliability improvements
+**Result:** The repository can be public without publishing API credentials. The workflow writes the OAuth token to its temporary runner at execution time.
 
-Scheduling and property-parsing helpers are independent from API
-initialization. This makes core behavior testable without live accounts,
-network access, or real credentials.
+### Separating scheduling logic from API execution
 
-Run the offline suite with:
+**Problem:** When API clients were initialized as soon as the Python file was imported, it was difficult to test the scheduling code without credentials.
 
-```bash
+**Decision:** Keep parsing and event-building functions independent of live API calls, and initialize the Notion and Google clients only when the script is run.
+
+**Result:** The most important scheduling behavior can be tested offline, without connecting to either service.
+
+### Handling larger Notion databases
+
+**Problem:** Notion returns database query results in pages. Reading only the first response could leave later assignments unsynchronized.
+
+**Decision:** Follow the pagination cursor until the query has no more results.
+
+**Result:** A sync processes the full result set returned by the database query rather than silently stopping after its first page.
+
+## Testing
+
+Run the offline tests from the repository root:
+
+\`\`\`bash
 python -m unittest discover -s tests -v
-```
+\`\`\`
+
+The tests cover weekday parsing, day-specific schedule matching, noon-crossing time ranges, explicit deadline times, and default event timing. They do not make live Notion or Google Calendar requests.
