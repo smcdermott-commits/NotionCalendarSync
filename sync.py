@@ -86,14 +86,26 @@ def get_start_time(schedule: str, date: str) -> str | None:
             continue
         start, end = start.strip(), end.strip()
 
-        period = next(
-            (marker for marker in ("AM", "PM")
-             if marker in start.upper() or marker in end.upper()),
-            None,
-        )
-        if period is None:
+        start_upper, end_upper = start.upper(), end.upper()
+        if "AM" in start_upper:
+            period = "AM"
+        elif "PM" in start_upper:
+            period = "PM"
+        elif "AM" in end_upper or "PM" in end_upper:
+            end_period = "AM" if "AM" in end_upper else "PM"
+            start_hour = int(start.split(":", maxsplit=1)[0])
+            end_hour = int(end.split(":", maxsplit=1)[0].split()[0])
+            # "11:15 - 12:00 PM" crosses noon, so the start is still AM.
+            if end_period == "PM" and end_hour == 12 and start_hour < 12:
+                period = "AM"
+            elif end_period == "AM" and end_hour == 12 and start_hour < 12:
+                period = "PM"
+            else:
+                period = end_period
+        else:
             continue
-        if "AM" not in start.upper() and "PM" not in start.upper():
+
+        if "AM" not in start_upper and "PM" not in start_upper:
             start = f"{start} {period}"
         return start
     return None
@@ -197,9 +209,21 @@ def sync_assignments() -> None:
         database_id=os.environ["DEADLINES_DATABASE_ID"]
     )
     data_source_id = database["data_sources"][0]["id"]
-    assignments = notion.data_sources.query(data_source_id=data_source_id)
+    assignments: list[dict[str, Any]] = []
+    cursor = None
+    while True:
+        page = notion.data_sources.query(
+            data_source_id=data_source_id,
+            start_cursor=cursor,
+        )
+        assignments.extend(page["results"])
+        if not page.get("has_more"):
+            break
+        cursor = page.get("next_cursor")
+        if not cursor:
+            break
 
-    for assignment in assignments["results"]:
+    for assignment in assignments:
         properties = assignment["properties"]
         name = get_title(properties["Name"])
         status = properties["Status"]["status"]["name"]
