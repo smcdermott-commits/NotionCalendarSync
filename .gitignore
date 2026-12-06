@@ -1,21 +1,11 @@
-# Secrets and local configuration
 .env
 .env.*
 !.env.example
 token.json
 credentials.json
-
-# Python environments and generated files
 .venv/
 venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .coverage
-htmlcov/
-
-# Editor and operating-system files
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db
