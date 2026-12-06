@@ -114,6 +114,10 @@ class ScheduleParsingTests(unittest.TestCase):
         schedule = "MW 11:15 - 12:00 PM"
         self.assertEqual(get_start_time(schedule, "2026-08-12"), "11:15 AM")
 
+    def test_infers_period_for_range_crossing_noon(self):
+        schedule = "MW 11:15 - 1:00 PM"
+        self.assertEqual(get_start_time(schedule, "2026-08-12"), "11:15 AM")
+
     def test_returns_none_when_course_does_not_meet(self):
         self.assertIsNone(get_start_time("MWF 10:00 AM - 10:50 AM", "2026-08-13"))
 
