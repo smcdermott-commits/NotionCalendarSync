@@ -41,5 +41,9 @@ jobs:
           GOOGLE_CALENDAR_ID: ${{ secrets.GOOGLE_CALENDAR_ID }}
           GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
         run: |
+          if [ -z "$GOOGLE_TOKEN_JSON" ]; then
+            echo "::error::Missing Actions secret: GOOGLE_TOKEN_JSON"
+            exit 1
+          fi
           printf '%s' "$GOOGLE_TOKEN_JSON" > token.json
           python sync.py
