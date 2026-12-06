@@ -274,11 +274,29 @@ def delete_event(calendar: Any, calendar_id: str, event_id: str) -> bool:
 
 
 def get_assignments(notion: Client, database_id: str) -> list[dict[str, Any]]:
-    """Retrieve the first page of assignments from the configured Notion database."""
+    """Retrieve every assignment from the configured Notion database.
+
+    Notion paginates database queries. Follow each cursor so larger coursework
+    databases are not silently cut off after the first page.
+    """
     database = notion.databases.retrieve(database_id=database_id)
     data_source_id = database["data_sources"][0]["id"]
-    response = notion.data_sources.query(data_source_id=data_source_id)
-    return response["results"]
+    assignments: list[dict[str, Any]] = []
+    cursor = None
+
+    while True:
+        response = notion.data_sources.query(
+            data_source_id=data_source_id,
+            start_cursor=cursor,
+        )
+        assignments.extend(response["results"])
+        if not response.get("has_more"):
+            break
+        cursor = response.get("next_cursor")
+        if not cursor:
+            break
+
+    return assignments
 
 
 def sync_assignments(
