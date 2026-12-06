@@ -168,7 +168,7 @@ Add these repository Actions secrets:
 | GOOGLE_CALENDAR_ID | Calendar ID, often primary |
 | GOOGLE_TOKEN_JSON | Contents of the authorized token.json |
 
-The workflow validates the required secrets and writes the authorized-user token to the temporary runner for the duration of the job. Never commit real credentials or paste them into issues, logs, or screenshots.
+The workflow passes the Notion and Calendar settings as environment variables and writes the authorized-user token to the temporary runner for the duration of the job. Never commit real credentials or paste them into issues, logs, or screenshots.
 
 ## Tests
 
