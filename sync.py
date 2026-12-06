@@ -175,8 +175,8 @@ def create_event(title: str, deadline: dict[str, Any], schedule: str, notion_url
 def update_event(
     event_id: str, title: str, deadline: dict[str, Any],
     schedule: str, notion_url: str,
-) -> str:
-    """Update an existing Calendar event with the latest Notion information."""
+) -> str | None:
+    """Update an event, or return None when its saved ID no longer exists."""
     if calendar is None:
         raise RuntimeError("Google Calendar client has not been initialized.")
     try:
