@@ -5,9 +5,9 @@
 
 [![Python Tests](https://github.com/smcdermott-commits/NotionCalendarSync/actions/workflows/tests.yml/badge.svg)](https://github.com/smcdermott-commits/NotionCalendarSync/actions/workflows/tests.yml)
 
-Automatically turns coursework deadlines in a Notion database into Google Calendar events—and keeps those events in sync as assignments change.
+I built this because I wanted the deadlines in my Notion coursework tracker to appear in the Google Calendar I use to plan my week—without copying each assignment by hand. The script connects the two services, keeps existing events up to date, and removes them when I mark work complete.
 
-Built with Python, the Notion API, and the Google Calendar API. GitHub Actions runs the sync on a schedule, so it does not depend on a personal computer being online.
+It is written in Python using the Notion and Google Calendar APIs. GitHub Actions runs it on a schedule, so syncing does not depend on my laptop being online.
 
 I built this to make Notion the source of truth for coursework while keeping my calendar up to date automatically. The goal is to avoid duplicate reminders, account for different class meeting times across the week, and remove events as soon as an assignment is marked complete.
 
@@ -18,6 +18,7 @@ I built this to make Notion the source of truth for coursework while keeping my 
 - **Schedules intelligently:** Date-only deadlines use the relevant course meeting time for that weekday.
 - **Respects explicit deadlines:** A time entered in Notion takes priority over the course schedule.
 - **Cleans up completed work:** Marking an assignment Done deletes its linked event and clears the stored event ID.
+- **Repairs stale links:** If an event was deleted directly in Google Calendar, the next sync recreates it and saves the replacement ID.
 - **Runs automatically:** GitHub Actions runs every two hours, with a manual trigger for testing.
 
 ## Architecture
@@ -171,6 +172,10 @@ Add these repository Actions secrets:
 | GOOGLE_TOKEN_JSON | Contents of the authorized token.json |
 
 The workflow passes the Notion and Calendar settings as environment variables and writes the authorized-user token to the temporary runner for the duration of the job. Never commit real credentials or paste them into issues, logs, or screenshots.
+
+## A small but useful engineering challenge
+
+The interesting part was not simply creating calendar events. The two services need to stay consistent across repeated runs, even when assignments change, course schedules differ by weekday, or someone deletes an event outside the sync. I used the Notion-stored event ID as the link between systems, separated the scheduling rules so they could be tested offline, and added recovery for stale event references.
 
 ## Tests
 
