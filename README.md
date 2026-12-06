@@ -164,7 +164,6 @@ Add these repository Actions secrets:
 | NOTION_TOKEN | Notion integration token |
 | DEADLINES_DATABASE_ID | Deadlines database ID |
 | GOOGLE_CALENDAR_ID | Calendar ID, often primary |
-| GOOGLE_CREDENTIALS_JSON | Contents of Google OAuth credentials.json |
 | GOOGLE_TOKEN_JSON | Contents of the authorized token.json |
 
 The workflow validates the required secrets and writes the authorized-user token to the temporary runner for the duration of the job. Never commit real credentials or paste them into issues, logs, or screenshots.
