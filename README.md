@@ -1,4 +1,7 @@
-# NotION → Google Calendar Sync
+# Notion → Google Calendar Sync
+
+[![Notion Calendar Sync](https://github.com/smcdermott-commits/NotionCalendarSync/actions/workflows/notion-sync.yml/badge.svg)](https://github.com/smcdermott-commits/NotionCalendarSync/actions/workflows/notion-sync.yml)
+![Python](https://img.shields.io/badge/Python-3.12%2B-blue)
 
 Automatically turns coursework deadlines in a Notion database into Google Calendar events—and keeps those events in sync as assignments change.
 
@@ -65,6 +68,8 @@ The integration expects two databases. Property names and types must match the t
 
 Assignments need a linked course and a deadline to be scheduled.
 
+![Example coursework deadlines database](https://github.com/user-attachments/assets/fc2cc274-2013-40f3-8320-cd96cd398dab)
+
 ### Courses database
 
 | Property | Type | Purpose |
@@ -80,6 +85,12 @@ TH 9:35 AM - 10:50 AM
 ```
 
 Supported day codes: M, T, W, TH, F, S, SU.
+
+![Example course schedule properties](https://github.com/user-attachments/assets/bdc9efb4-152a-40f8-8bd2-c7ce61cb1518)
+
+Some courses meet at different times on different days. The scheduler parses the weekday of each date-only deadline and selects the matching line.
+
+![Example of a day-specific course schedule](https://github.com/user-attachments/assets/2a59ef62-b2ea-4791-a05d-a5664b12471f)
 
 ## Run locally
 
@@ -113,7 +124,6 @@ Copy .env.example to .env and fill in your values:
 ```dotenv
 NOTION_TOKEN=your_notion_integration_token
 DEADLINES_DATABASE_ID=your_deadlines_database_id
-COURSES_DATABASE_ID=your_courses_database_id
 GOOGLE_CALENDAR_ID=primary
 ```
 
@@ -153,7 +163,6 @@ Add these repository Actions secrets:
 | --- | --- |
 | NOTION_TOKEN | Notion integration token |
 | DEADLINES_DATABASE_ID | Deadlines database ID |
-| COURSES_DATABASE_ID | Courses database ID |
 | GOOGLE_CALENDAR_ID | Calendar ID, often primary |
 | GOOGLE_CREDENTIALS_JSON | Contents of Google OAuth credentials.json |
 | GOOGLE_TOKEN_JSON | Contents of the authorized token.json |
