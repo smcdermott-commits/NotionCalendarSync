@@ -167,7 +167,7 @@ Add these repository Actions secrets:
 | GOOGLE_CREDENTIALS_JSON | Contents of Google OAuth credentials.json |
 | GOOGLE_TOKEN_JSON | Contents of the authorized token.json |
 
-The workflow validates the required secrets and writes temporary credential files during the run. Never commit real credentials or paste them into issues, logs, or screenshots.
+The workflow validates the required secrets and writes the authorized-user token to the temporary runner for the duration of the job. Never commit real credentials or paste them into issues, logs, or screenshots.
 
 ## Tests
 
