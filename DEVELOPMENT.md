@@ -32,10 +32,10 @@ The sync reads assignment records from the Notion Deadlines database and uses th
 
 For example:
 
-\`\`\`text
+```text
 MW 11:15 AM - 12:00 PM
 TH 9:35 AM - 10:50 AM
-\`\`\`
+```
 
 The parser treats TH and SU as two-character day codes so they are not mistaken for separate weekday entries.
 
@@ -93,8 +93,8 @@ The parser treats TH and SU as two-character day codes so they are not mistaken 
 
 Run the offline tests from the repository root:
 
-\`\`\`bash
+```bash
 python -m unittest discover -s tests -v
-\`\`\`
+```
 
 The tests cover weekday parsing, day-specific schedule matching, noon-crossing time ranges, explicit deadline times, and default event timing. They do not make live Notion or Google Calendar requests.
