@@ -172,6 +172,34 @@ def create_event(title: str, deadline: dict[str, Any], schedule: str, notion_url
     return created["id"]
 
 
+def is_forbidden_event(error: HttpError) -> bool:
+    """Return True for an event-level 403, not a rate limit or scope problem."""
+    details = error.error_details
+    return (
+        error.resp.status == 403
+        and isinstance(details, list)
+        and any(
+            isinstance(item, dict) and item.get("reason") == "forbidden"
+            for item in details
+        )
+    )
+
+
+def event_is_deleted(event_id: str) -> bool:
+    """Return True only when Google confirms the event is gone or cancelled."""
+    try:
+        event = calendar.events().get(
+            calendarId=os.environ["GOOGLE_CALENDAR_ID"], eventId=event_id
+        ).execute()
+    except HttpError as error:
+        if error.resp.status in (404, 410):
+            return True
+        if is_forbidden_event(error):
+            return False
+        raise
+    return event.get("status") == "cancelled"
+
+
 def update_event(
     event_id: str, title: str, deadline: dict[str, Any],
     schedule: str, notion_url: str,
@@ -187,7 +215,11 @@ def update_event(
         ).execute()
         return updated["id"]
     except HttpError as error:
-        if error.resp.status == 404:
+        # Google can answer 403 for an event it will not let us edit. Recreate it
+        # only if it is confirmed deleted, so a live event is never duplicated.
+        if error.resp.status in (404, 410) or (
+            is_forbidden_event(error) and event_is_deleted(event_id)
+        ):
             # The Notion reference may outlive an event deleted directly in
             # Google Calendar. Let the caller create a replacement and relink it.
             print(f"Calendar event {event_id} no longer exists; it will be recreated.")
@@ -205,7 +237,7 @@ def delete_event(event_id: str) -> bool:
         ).execute()
         return True
     except HttpError as error:
-        if error.resp.status == 404:
+        if error.resp.status in (404, 410):
             # The desired end state is already true: the event is absent.
             print(f"Calendar event {event_id} was already deleted.")
             return True
@@ -239,6 +271,7 @@ def sync_assignments() -> None:
         if not cursor:
             break
 
+    refused: list[str] = []
     for assignment in assignments:
         properties = assignment["properties"]
         name = get_title(properties["Name"])
@@ -271,9 +304,17 @@ def sync_assignments() -> None:
         title = f"{name} - {course_name}"
 
         if event_id:
-            updated_id = update_event(
-                event_id, title, deadline, course_schedule, notion_url
-            )
+            try:
+                updated_id = update_event(
+                    event_id, title, deadline, course_schedule, notion_url
+                )
+            except HttpError as error:
+                if not is_forbidden_event(error):
+                    raise
+                # One uneditable event must not block the other assignments.
+                print(f"Could not update {title}: Google refused event {event_id}.")
+                refused.append(f"{title} ({notion_url})")
+                continue
             if updated_id:
                 print(f"Updated: {title}")
                 continue
@@ -303,6 +344,12 @@ def sync_assignments() -> None:
             },
         )
         print(f"Linked new event to Notion: {title}")
+
+    # Finish the sync first, then fail the run so the problem stays visible.
+    if refused:
+        raise RuntimeError(
+            "Google Calendar refused updates for: " + "; ".join(refused)
+        )
 
 
 def main() -> None:

@@ -1,9 +1,10 @@
 """Offline tests for the scheduling and event-building logic."""
 
+import json
 import os
 import unittest
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from googleapiclient.errors import HttpError
 
@@ -97,6 +98,88 @@ class StaleCalendarEventTests(unittest.TestCase):
                 result = sync.delete_event("already-deleted-id")
 
         self.assertTrue(result)
+
+
+def http_error(status, reason):
+    """Build an HttpError shaped like a Google Calendar API response."""
+    body = {"error": {"code": status, "message": reason,
+                      "errors": [{"domain": "global", "reason": reason,
+                                  "message": reason}]}}
+    return HttpError(MagicMock(status=status, reason=reason),
+                     json.dumps(body).encode())
+
+
+class ForbiddenCalendarEventTests(unittest.TestCase):
+    """One event that Google refuses to edit must not stop the whole sync."""
+
+    def run_sync(self, update_error, get_result):
+        """Sync a refused event followed by a healthy one."""
+        def assignment(name, event_id):
+            return {
+                "id": f"page-{name}", "url": f"https://notion.test/{name}",
+                "properties": {
+                    "Name": {"title": [{"plain_text": name}]},
+                    "Status": {"status": {"name": "Not started"}},
+                    "Google Event ID": {"rich_text": [{"plain_text": event_id}]},
+                    "Deadline": {"date": {"start": "2026-08-13"}},
+                    "Course": {"relation": [{"id": "course"}]},
+                },
+            }
+
+        self.notion, self.events = MagicMock(), MagicMock()
+        self.notion.databases.retrieve.return_value = {"data_sources": [{"id": "ds"}]}
+        self.notion.data_sources.query.return_value = {
+            "results": [assignment("bad", "bad-id"), assignment("good", "good-id")],
+            "has_more": False,
+        }
+        self.notion.pages.retrieve.return_value = {"properties": {
+            "Name": {"title": [{"plain_text": "Chemistry"}]},
+            "Time": {"rich_text": []},
+        }}
+        self.events.update.return_value.execute.side_effect = [
+            update_error, {"id": "good-id"},
+        ]
+        self.events.get.return_value.execute.side_effect = [get_result, {}]
+        self.events.insert.return_value.execute.return_value = {"id": "new-id"}
+        calendar = MagicMock()
+        calendar.events.return_value = self.events
+        with patch.object(sync, "notion", self.notion), \
+                patch.object(sync, "calendar", calendar), \
+                patch.dict(os.environ, {"GOOGLE_CALENDAR_ID": "primary",
+                                        "DEADLINES_DATABASE_ID": "db"}):
+            sync.sync_assignments()
+
+    def test_deleted_event_is_recreated_and_relinked(self):
+        for get_result in ({"status": "cancelled"}, http_error(404, "notFound")):
+            with self.subTest(get_result=get_result):
+                self.run_sync(http_error(403, "forbidden"), get_result)
+                self.events.insert.assert_called_once()
+                update = self.notion.pages.update.call_args.kwargs
+                self.assertEqual(update["page_id"], "page-bad")
+                self.assertIn("new-id", str(update["properties"]))
+                self.assertEqual(self.events.update.call_count, 2)
+
+    def test_live_event_is_skipped_reported_and_not_duplicated(self):
+        for get_result in ({"status": "confirmed"}, http_error(403, "forbidden")):
+            with self.subTest(get_result=get_result):
+                with self.assertRaisesRegex(RuntimeError, "notion.test/bad"):
+                    self.run_sync(http_error(403, "forbidden"), get_result)
+                self.events.insert.assert_not_called()
+                self.assertEqual(self.events.update.call_count, 2)
+
+    def test_rate_limit_still_stops_the_sync(self):
+        with self.assertRaises(HttpError):
+            self.run_sync(http_error(403, "rateLimitExceeded"), {})
+        self.events.insert.assert_not_called()
+        self.assertEqual(self.events.update.call_count, 1)
+
+    def test_delete_treats_gone_event_as_deleted(self):
+        calendar = MagicMock()
+        request = calendar.events.return_value.delete.return_value
+        request.execute.side_effect = http_error(410, "deleted")
+        with patch.object(sync, "calendar", calendar), \
+                patch.dict(os.environ, {"GOOGLE_CALENDAR_ID": "primary"}):
+            self.assertTrue(sync.delete_event("gone-id"))
 
 
 class ScheduleParsingTests(unittest.TestCase):
